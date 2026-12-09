@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import List, Optional
 from config import BASE_DIR, FFMPEG_PATH, VIDEO_WIDTH, VIDEO_HEIGHT, VIDEO_FPS
 from pipeline.stickman import POSES as STICKMAN_POSES, generate_stickman_overlay_video
+from pipeline.narrator3d import POSES_3D, generate_3d_narrator_clip_for_scene, infer_outfit_from_story
 
 FONTS_DIR = BASE_DIR / "assets" / "fonts"
 
@@ -270,12 +271,16 @@ def assemble_cinematic_reel(
     outro_hold: float = 0.85,
     work_dir: Optional[Path] = None,
     use_stickman: bool = True,
-    stickman_poses: Optional[List[str]] = None
+    stickman_poses: Optional[List[str]] = None,
+    narrator_mode: str = "3d",
+    narrator_outfit: str = "auto",
+    topic: str = "",
+    style: str = ""
 ) -> Path:
     """
     ตัดต่อวิดีโอระดับ Cinematic:
     - Smooth 3x-upscaled cosine-eased motion แตกต่างกันทุกฉาก
-    - ตัวละครก้างปลาแอนิเมชันยืนเล่าเรื่อง (ขยับปากตามเสียง กะพริบตา ท่าทางเปลี่ยนทุกฉาก)
+    - ตัวละคร 3D น่ารัก (เปลี่ยนชุดอัตโนมัติตามเรื่อง) หรือตัวละครก้างปลา ยืนเล่าเรื่องมุมล่างซ้าย
     - Crossfade (xfade) นุ่มนวลระหว่างฉากในช่วงพักหายใจ
     - ฟอนต์ Prompt สวยทันสมัย ขอบบางคมชัด
     """
@@ -294,6 +299,9 @@ def assemble_cinematic_reel(
     if not stickman_poses or len(stickman_poses) < n:
         stickman_poses = [STICKMAN_POSES[i % len(STICKMAN_POSES)] for i in range(n)]
 
+    effective_mode = "none" if (not use_stickman or narrator_mode == "none") else narrator_mode
+    resolved_outfit = infer_outfit_from_story(topic, style) if narrator_outfit == "auto" else narrator_outfit
+
     # Segment durations (audio + natural breath pause)
     seg_durs = [
         audio_durations[i] + (outro_hold if i == n - 1 else pause_between)
@@ -311,7 +319,7 @@ def assemble_cinematic_reel(
             else:
                 vid_durs.append(seg_durs[i] + crossfade)
 
-    # 1. Render smooth video-only clip for each scene (+ optional stickman narrator)
+    # 1. Render smooth video-only clip for each scene (+ optional 3D / stickman narrator)
     video_clips = []
     for i in range(n):
         raw_clip_out = work_dir / f"vclip_raw_{i+1:02d}.mp4"
@@ -324,7 +332,32 @@ def assemble_cinematic_reel(
             motion=motions[i]
         )
 
-        if use_stickman:
+        if effective_mode == "3d":
+            pose3d = POSES_3D[i % len(POSES_3D)]
+            char_mov = work_dir / f"narrator3d_{i+1:02d}.mov"
+            char_frames_dir = work_dir / f"_3d_frames_{i+1:02d}"
+            print(f"      🧸 ซ้อนตัวละคร 3D เล่าเรื่อง (ชุด: {resolved_outfit}, ท่า: {pose3d})...", flush=True)
+            generate_3d_narrator_clip_for_scene(
+                pose=pose3d,
+                outfit=resolved_outfit,
+                duration=vid_durs[i],
+                talking_duration=audio_durations[i],
+                output_mov_path=char_mov,
+                ffmpeg_path=FFMPEG_PATH,
+                fps=12,
+                size=(265, 334),
+                work_dir=char_frames_dir,
+            )
+            clip_with_char = work_dir / f"vclip_{i+1:02d}.mp4"
+            _overlay_stickman_on_clip(
+                scene_clip=raw_clip_out,
+                stickman_mov=char_mov,
+                output_clip=clip_with_char,
+                x_pos=18,
+                y_from_bottom=235,
+            )
+            video_clips.append(clip_with_char)
+        elif effective_mode == "stickman":
             pose = stickman_poses[i]
             stick_mov = work_dir / f"stickman_{i+1:02d}.mov"
             stick_frames_dir = work_dir / f"_stick_frames_{i+1:02d}"

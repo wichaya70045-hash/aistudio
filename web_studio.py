@@ -40,7 +40,7 @@ CURRENT_STATUS = {
     "script": None
 }
 
-def run_background_generation(topic, style, voice, num_scenes, user_api_key="", art_style="realistic_painting", use_stickman=True):
+def run_background_generation(topic, style, voice, num_scenes, user_api_key="", art_style="realistic_painting", narrator_mode="3d"):
     global CURRENT_STATUS
     CURRENT_STATUS["status"] = "processing"
     CURRENT_STATUS["video_url"] = None
@@ -105,7 +105,10 @@ def run_background_generation(topic, style, voice, num_scenes, user_api_key="", 
             final_output_path=final_output_file,
             motions=motions if all(motions) else None,
             work_dir=VIDEOS_DIR,
-            use_stickman=use_stickman
+            use_stickman=(narrator_mode != "none"),
+            narrator_mode=narrator_mode,
+            topic=topic,
+            style=style,
         )
 
         CURRENT_STATUS["status"] = "completed"
@@ -239,13 +242,14 @@ HTML_PAGE = """<!DOCTYPE html>
           </select>
         </div>
 
-        <!-- Stickman Narrator Toggle -->
-        <div class="mb-5 flex items-center justify-between bg-slate-800/60 border border-slate-700/80 rounded-xl px-3.5 py-2.5">
-          <div>
-            <label for="stickmanToggle" class="text-sm font-medium text-slate-200 cursor-pointer">🧍 ตัวละครก้างปลาเล่าเรื่อง</label>
-            <p class="text-[11px] text-slate-400">แสดงตัวการ์ตูนก้างปลายืนขยับปากเล่าเรื่องมุมล่างซ้าย</p>
-          </div>
-          <input id="stickmanToggle" type="checkbox" checked class="w-5 h-5 accent-indigo-500 rounded cursor-pointer" />
+        <!-- Narrator Character Selector -->
+        <div class="mb-5">
+          <label class="block text-sm font-medium text-slate-300 mb-1">ตัวละครยืนเล่าเรื่อง (Narrator)</label>
+          <select id="narratorSelect" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+            <option value="3d" selected>🧸 ตัวละคร 3D น่ารัก (เปลี่ยนชุดอัตโนมัติตามเรื่อง)</option>
+            <option value="stickman">🧍 ตัวละครก้างปลา</option>
+            <option value="none">🚫 ไม่แสดงตัวละคร</option>
+          </select>
         </div>
 
         <!-- Scenes Count -->
@@ -357,7 +361,7 @@ HTML_PAGE = """<!DOCTYPE html>
       const apiKey = document.getElementById('apiKeyInput').value.trim();
       const style = document.getElementById('styleSelect').value;
       const artStyle = document.getElementById('artStyleSelect').value;
-      const useStickman = document.getElementById('stickmanToggle').checked;
+      const narratorMode = document.getElementById('narratorSelect').value;
       const voice = document.getElementById('voiceSelect').value;
       const scenes = parseInt(document.getElementById('scenesInput').value);
 
@@ -373,7 +377,7 @@ HTML_PAGE = """<!DOCTYPE html>
             topic, 
             style, 
             art_style: artStyle,
-            use_stickman: useStickman,
+            narrator_mode: narratorMode,
             voice, 
             num_scenes: scenes,
             api_key: apiKey
@@ -480,7 +484,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             topic = params.get("topic", "ตำนานเรื่องผี")
             style = params.get("style", "horror")
             art_style = params.get("art_style", "realistic_painting")
-            use_stickman = bool(params.get("use_stickman", True))
+            narrator_mode = params.get("narrator_mode") or ("3d" if params.get("use_stickman", True) else "none")
             voice = params.get("voice", "male")
             num_scenes = int(params.get("num_scenes", 5))
             user_api_key = params.get("api_key", "").strip()
@@ -488,7 +492,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             # Run in separate thread
             t = threading.Thread(
                 target=run_background_generation,
-                args=(topic, style, voice, num_scenes, user_api_key, art_style, use_stickman),
+                args=(topic, style, voice, num_scenes, user_api_key, art_style, narrator_mode),
                 daemon=True
             )
             t.start()
