@@ -38,14 +38,16 @@ def run_pipeline(
     voice: str = "male",
     num_scenes: int = 5,
     preview_only: bool = False,
-    api_key: str = None
+    api_key: str = None,
+    art_style: str = "realistic_painting"
 ):
     active_key = (api_key or "").strip() or GEMINI_API_KEY
     print("\n" + "=" * 60)
     print("🎬  AI REELS STUDIO - AUTOMATED PRODUCTION PIPELINE  🎬")
     print("=" * 60)
     print(f"📌 หัวข้อ:       {topic}")
-    print(f"🎭 สไตล์:        {style}")
+    print(f"🎭 แนวเรื่อง:     {style}")
+    print(f"🎨 สไตล์ภาพ:     {art_style}")
     print(f"🎙️ เสียงพากย์:    {voice} ({VOICE_PRESETS.get(voice, voice)})")
     print(f"🎞️ จำนวนฉาก:     {num_scenes} ฉาก")
     print("=" * 60 + "\n")
@@ -65,7 +67,8 @@ def run_pipeline(
             topic=topic,
             style=style,
             num_scenes=num_scenes,
-            api_key=active_key
+            api_key=active_key,
+            art_style=art_style
         )
     except Exception as e:
         print(f"❌ เกิดข้อผิดพลาดในการสร้างบท: {e}")
@@ -95,11 +98,12 @@ def run_pipeline(
     print(f"✅ บันทึกเสียงพากย์เสร็จสิ้น ความยาวรวม {total_audio_duration:.1f} วินาที\n")
 
     # 4. สร้างภาพประกอบ AI
-    print("🎨 [Step 3/4] กำลังสร้างภาพประกอบ AI สไตล์ 9:16 สำหรับทุกฉาก...")
+    print(f"🎨 [Step 3/4] กำลังสร้างภาพประกอบ AI สไตล์ {art_style} (9:16) สำหรับทุกฉาก...")
     image_paths = generate_scene_images(
         scenes=scenes,
         output_dir=IMAGES_DIR,
-        api_key=active_key
+        api_key=active_key,
+        art_style=art_style
     )
     print(f"✅ สร้างภาพครบ {len(image_paths)} ฉากแล้ว\n")
 
@@ -161,6 +165,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="AI Reels Video Studio Generator")
     parser.add_argument("--topic", type=str, help="หัวข้อเนื้อหาของคลิป")
     parser.add_argument("--style", type=str, default="horror", choices=["horror", "mystery", "drama", "motivation", "history"])
+    parser.add_argument("--art-style", type=str, default="realistic_painting", choices=["realistic_painting", "photorealistic", "dark_fantasy", "anime"])
     parser.add_argument("--voice", type=str, default="male", choices=["male", "female"])
     parser.add_argument("--scenes", type=int, default=5, help="จำนวนฉาก")
     parser.add_argument("--api-key", type=str, default="", help="Google Gemini API Key")
@@ -175,7 +180,8 @@ if __name__ == "__main__":
             voice=args.voice,
             num_scenes=args.scenes,
             preview_only=args.preview_only,
-            api_key=args.api_key
+            api_key=args.api_key,
+            art_style=args.art_style
         )
     else:
         interactive_mode()

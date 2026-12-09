@@ -4,10 +4,31 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 from config import GEMINI_API_KEY, VIDEO_WIDTH, VIDEO_HEIGHT
 
+ART_STYLE_PROMPTS = {
+    "realistic_painting": (
+        "realistic digital painting, masterwork oil painting style, visible expressive painterly brushstrokes, "
+        "rich textured brushwork, fine art realism, dramatic chiaroscuro lighting, cinematic concept art illustration, "
+        "highly detailed, vertical 9:16 composition, masterpiece"
+    ),
+    "photorealistic": (
+        "vertical composition, 9:16 aspect ratio, dramatic cinematic lighting, photorealistic, "
+        "ultra-detailed 8k photography, masterpiece"
+    ),
+    "anime": (
+        "high-budget anime movie key visual, detailed cel-shaded illustration, cinematic lighting, "
+        "vibrant atmospheric art, vertical 9:16 composition, masterpiece"
+    ),
+    "dark_fantasy": (
+        "dark fantasy digital oil painting, gothic concept art illustration, dramatic moody lighting, "
+        "intricate brushwork texture, vertical 9:16 composition, masterpiece"
+    ),
+}
+
 def generate_image_google_imagen(
     prompt: str,
     output_path: Path,
-    api_key: str = None
+    api_key: str = None,
+    art_style: str = "realistic_painting"
 ) -> Path:
     """
     สร้างภาพแนวตั้ง 9:16 ด้วย Google Imagen 3 (imagen-3.0-generate-002)
@@ -24,8 +45,9 @@ def generate_image_google_imagen(
 
     client = genai.Client(api_key=api_key)
 
-    # ปรับแต่ง Prompt ให้เหมาะกับ Imagen 3 สไตล์ Cinematic Reel
-    enhanced_prompt = f"{prompt}, vertical composition, 9:16 aspect ratio, dramatic cinematic lighting, photorealistic, 8k resolution, masterpiece"
+    # ปรับแต่ง Prompt ให้เหมาะกับ Imagen 3 ตามสไตล์ภาพที่เลือก (ค่าเริ่มต้น: ภาพวาดสมจริง)
+    style_suffix = ART_STYLE_PROMPTS.get(art_style, ART_STYLE_PROMPTS["realistic_painting"])
+    enhanced_prompt = f"{prompt}, {style_suffix}"
 
     result = client.models.generate_images(
         model="imagen-3.0-generate-002",
@@ -72,7 +94,12 @@ def create_fallback_image(prompt: str, output_path: Path, width: int = VIDEO_WID
     img.save(output_path, "JPEG", quality=95)
     return output_path
 
-def generate_scene_images(scenes: list, output_dir: Path, api_key: str = None) -> list:
+def generate_scene_images(
+    scenes: list,
+    output_dir: Path,
+    api_key: str = None,
+    art_style: str = "realistic_painting"
+) -> list:
     """
     สร้างภาพสำหรับทุกฉากในโปรเจกต์
     """
@@ -82,9 +109,9 @@ def generate_scene_images(scenes: list, output_dir: Path, api_key: str = None) -
         prompt = scene.get("visual_prompt", "cinematic dramatic atmosphere")
         out_file = output_dir / f"scene_{scene_id:02d}.jpg"
 
-        print(f"🎨 [Image AI] กำลังสร้างภาพฉากที่ {scene_id} ด้วย Google Imagen 3...")
+        print(f"🎨 [Image AI] กำลังสร้างภาพฉากที่ {scene_id} สไตล์ {art_style} ด้วย Google Imagen 3...")
         try:
-            res_path = generate_image_google_imagen(prompt, out_file, api_key)
+            res_path = generate_image_google_imagen(prompt, out_file, api_key, art_style=art_style)
             print(f"   ✓ ฉากที่ {scene_id} สร้างสำเร็จด้วย Imagen 3")
         except Exception as e:
             print(f"   ⚠️ Imagen 3 ({e}) กำลังใช้ภาพ Cinematic สำรอง...")

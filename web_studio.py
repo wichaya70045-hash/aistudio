@@ -40,7 +40,7 @@ CURRENT_STATUS = {
     "script": None
 }
 
-def run_background_generation(topic, style, voice, num_scenes, user_api_key=""):
+def run_background_generation(topic, style, voice, num_scenes, user_api_key="", art_style="realistic_painting"):
     global CURRENT_STATUS
     CURRENT_STATUS["status"] = "processing"
     CURRENT_STATUS["video_url"] = None
@@ -61,7 +61,8 @@ def run_background_generation(topic, style, voice, num_scenes, user_api_key=""):
             topic=topic,
             style=style,
             num_scenes=num_scenes,
-            api_key=active_api_key
+            api_key=active_api_key,
+            art_style=art_style
         )
         CURRENT_STATUS["script"] = script_data
 
@@ -78,11 +79,12 @@ def run_background_generation(topic, style, voice, num_scenes, user_api_key=""):
 
         # Step 3
         CURRENT_STATUS["step"] = 3
-        CURRENT_STATUS["message"] = f"กำลังสร้างภาพ AI แนวตั้ง 9:16 ด้วย Google Imagen 3 ({len(scenes)} ภาพ)..."
+        CURRENT_STATUS["message"] = f"กำลังสร้างภาพ AI แนวตั้ง 9:16 สไตล์ {art_style} ({len(scenes)} ภาพ)..."
         image_paths = generate_scene_images(
             scenes=scenes,
             output_dir=IMAGES_DIR,
-            api_key=active_api_key
+            api_key=active_api_key,
+            art_style=art_style
         )
 
         # Step 4
@@ -197,10 +199,10 @@ HTML_PAGE = """<!DOCTYPE html>
           </div>
         </div>
 
-        <div class="grid grid-cols-2 gap-4 mb-5">
+        <div class="grid grid-cols-2 gap-4 mb-4">
           <!-- Style -->
           <div>
-            <label class="block text-sm font-medium text-slate-300 mb-1">สไตล์คลิป</label>
+            <label class="block text-sm font-medium text-slate-300 mb-1">แนวเรื่อง</label>
             <select id="styleSelect" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500">
               <option value="horror">👻 Horror (สยองขวัญ/ผี)</option>
               <option value="mystery">🔍 Mystery (ลี้ลับ/สืบสวน)</option>
@@ -218,6 +220,17 @@ HTML_PAGE = """<!DOCTYPE html>
               <option value="female">👩 หญิง (เปรมวดี - เสียงใส/นุ่ม)</option>
             </select>
           </div>
+        </div>
+
+        <!-- Art Style -->
+        <div class="mb-5">
+          <label class="block text-sm font-medium text-slate-300 mb-1">สไตล์ภาพ (Art Style)</label>
+          <select id="artStyleSelect" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+            <option value="realistic_painting" selected>🎨 ภาพวาดสมจริง (Realistic Painting)</option>
+            <option value="photorealistic">📷 ภาพถ่ายสมจริง (Cinematic Photo)</option>
+            <option value="dark_fantasy">🕯️ ภาพวาดดาร์กแฟนตาซี (Dark Fantasy Oil Art)</option>
+            <option value="anime">✨ ภาพอนิเมะ (Cinematic Anime)</option>
+          </select>
         </div>
 
         <!-- Scenes Count -->
@@ -328,6 +341,7 @@ HTML_PAGE = """<!DOCTYPE html>
 
       const apiKey = document.getElementById('apiKeyInput').value.trim();
       const style = document.getElementById('styleSelect').value;
+      const artStyle = document.getElementById('artStyleSelect').value;
       const voice = document.getElementById('voiceSelect').value;
       const scenes = parseInt(document.getElementById('scenesInput').value);
 
@@ -342,6 +356,7 @@ HTML_PAGE = """<!DOCTYPE html>
           body: JSON.stringify({ 
             topic, 
             style, 
+            art_style: artStyle,
             voice, 
             num_scenes: scenes,
             api_key: apiKey
@@ -447,6 +462,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
 
             topic = params.get("topic", "ตำนานเรื่องผี")
             style = params.get("style", "horror")
+            art_style = params.get("art_style", "realistic_painting")
             voice = params.get("voice", "male")
             num_scenes = int(params.get("num_scenes", 5))
             user_api_key = params.get("api_key", "").strip()
@@ -454,7 +470,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             # Run in separate thread
             t = threading.Thread(
                 target=run_background_generation,
-                args=(topic, style, voice, num_scenes, user_api_key),
+                args=(topic, style, voice, num_scenes, user_api_key, art_style),
                 daemon=True
             )
             t.start()
