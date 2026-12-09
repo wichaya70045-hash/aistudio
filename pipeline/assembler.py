@@ -3,7 +3,10 @@ import re
 import subprocess
 from pathlib import Path
 from typing import List, Optional
-from config import FFMPEG_PATH, VIDEO_WIDTH, VIDEO_HEIGHT, VIDEO_FPS
+from config import BASE_DIR, FFMPEG_PATH, VIDEO_WIDTH, VIDEO_HEIGHT, VIDEO_FPS
+from pipeline.stickman import POSES as STICKMAN_POSES, generate_stickman_overlay_video
+
+FONTS_DIR = BASE_DIR / "assets" / "fonts"
 
 MOTION_PRESETS = [
     "tilt_up_zoom",
@@ -183,29 +186,36 @@ def burn_subtitles(
     output_video: Path
 ) -> Path:
     """
-    ใส่ซับไตเติลภาษาไทยลงบนวิดีโอ (ขนาดพอดีขอบจอ คมชัด ไม่บังแลนด์มาร์ก)
+    ใส่ซับไตเติลภาษาไทยด้วยฟอนต์ Prompt สวยทันสมัย ขอบเส้นบางคมชัด (thin stroke)
     """
     srt_escaped = str(srt_path.resolve()).replace("\\", "/").replace(":", "\\:")
+    fonts_arg = ""
+    font_name = "Leelawadee UI"
+    if FONTS_DIR.exists() and any(FONTS_DIR.glob("Prompt*.ttf")):
+        fonts_escaped = str(FONTS_DIR.resolve()).replace("\\", "/").replace(":", "\\:")
+        fonts_arg = f":fontsdir='{fonts_escaped}'"
+        font_name = "Prompt"
+
     subtitle_style = (
-        "FontName=Leelawadee UI,"
+        f"FontName={font_name},"
         "FontSize=10,"
-        "Bold=1,"
+        "Bold=0,"
         "PrimaryColour=&H00FFFFFF,"
-        "OutlineColour=&H00000000,"
-        "BackColour=&H80000000,"
+        "OutlineColour=&H26141418,"
+        "BackColour=&H66000000,"
         "BorderStyle=1,"
-        "Outline=1.8,"
-        "Shadow=1.0,"
+        "Outline=0.9,"
+        "Shadow=0.8,"
         "Alignment=2,"
         "MarginL=28,"
         "MarginR=28,"
-        "MarginV=40"
+        "MarginV=36"
     )
 
     cmd = [
         FFMPEG_PATH, "-y",
         "-i", str(input_video),
-        "-vf", f"subtitles='{srt_escaped}':force_style='{subtitle_style}'",
+        "-vf", f"subtitles='{srt_escaped}'{fonts_arg}:force_style='{subtitle_style}'",
         "-c:v", "libx264",
         "-preset", "medium",
         "-crf", "18",
@@ -222,6 +232,32 @@ def burn_subtitles(
     return output_video
 
 
+def _overlay_stickman_on_clip(
+    scene_clip: Path,
+    stickman_mov: Path,
+    output_clip: Path,
+    x_pos: int = 24,
+    y_from_bottom: int = 260
+) -> Path:
+    """ซ้อนแอนิเมชันตัวละครก้างปลาลงมุมล่างซ้ายของฉากอย่างเนียนตา"""
+    cmd = [
+        FFMPEG_PATH, "-y",
+        "-i", str(scene_clip),
+        "-i", str(stickman_mov),
+        "-filter_complex", f"[0:v][1:v]overlay={x_pos}:H-h-{y_from_bottom}:shortest=1[v]",
+        "-map", "[v]",
+        "-c:v", "libx264",
+        "-preset", "medium",
+        "-crf", "18",
+        "-pix_fmt", "yuv420p",
+        str(output_clip)
+    ]
+    res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="ignore")
+    if res.returncode != 0:
+        raise RuntimeError(f"FFmpeg stickman overlay error: {res.stderr[-300:]}")
+    return output_clip
+
+
 def assemble_cinematic_reel(
     image_paths: List[Path],
     audio_paths: List[Path],
@@ -232,14 +268,16 @@ def assemble_cinematic_reel(
     crossfade: float = 0.65,
     pause_between: float = 0.45,
     outro_hold: float = 0.85,
-    work_dir: Optional[Path] = None
+    work_dir: Optional[Path] = None,
+    use_stickman: bool = True,
+    stickman_poses: Optional[List[str]] = None
 ) -> Path:
     """
     ตัดต่อวิดีโอระดับ Cinematic:
     - Smooth 3x-upscaled cosine-eased motion แตกต่างกันทุกฉาก
+    - ตัวละครก้างปลาแอนิเมชันยืนเล่าเรื่อง (ขยับปากตามเสียง กะพริบตา ท่าทางเปลี่ยนทุกฉาก)
     - Crossfade (xfade) นุ่มนวลระหว่างฉากในช่วงพักหายใจ
-    - Fade-in ตอนเปิดคลิป และ Fade-out ตอนจบคลิป
-    - เสียงพากย์ต่อกันเป็นธรรมชาติพร้อมช่องไฟพักหายใจ
+    - ฟอนต์ Prompt สวยทันสมัย ขอบบางคมชัด
     """
     n = len(image_paths)
     if n == 0:
@@ -252,6 +290,9 @@ def assemble_cinematic_reel(
 
     if not motions or len(motions) < n:
         motions = [MOTION_PRESETS[i % len(MOTION_PRESETS)] for i in range(n)]
+
+    if not stickman_poses or len(stickman_poses) < n:
+        stickman_poses = [STICKMAN_POSES[i % len(STICKMAN_POSES)] for i in range(n)]
 
     # Segment durations (audio + natural breath pause)
     seg_durs = [
@@ -270,19 +311,45 @@ def assemble_cinematic_reel(
             else:
                 vid_durs.append(seg_durs[i] + crossfade)
 
-    # 1. Render smooth video-only clip for each scene
+    # 1. Render smooth video-only clip for each scene (+ optional stickman narrator)
     video_clips = []
     for i in range(n):
-        clip_out = work_dir / f"vclip_{i+1:02d}.mp4"
+        raw_clip_out = work_dir / f"vclip_raw_{i+1:02d}.mp4"
         print(f"   🎬 ฉากที่ {i+1}/{n} [{motions[i]}] ({vid_durs[i]:.2f}s)...", flush=True)
         assemble_scene_clip(
             image_path=image_paths[i],
             audio_path=None,
             duration=vid_durs[i],
-            output_clip_path=clip_out,
+            output_clip_path=raw_clip_out,
             motion=motions[i]
         )
-        video_clips.append(clip_out)
+
+        if use_stickman:
+            pose = stickman_poses[i]
+            stick_mov = work_dir / f"stickman_{i+1:02d}.mov"
+            stick_frames_dir = work_dir / f"_stick_frames_{i+1:02d}"
+            print(f"      🧍 ซ้อนตัวละครก้างปลาเล่าเรื่อง (ท่า: {pose})...", flush=True)
+            generate_stickman_overlay_video(
+                pose=pose,
+                duration=vid_durs[i],
+                talking_duration=audio_durations[i],
+                output_mov_path=stick_mov,
+                ffmpeg_path=FFMPEG_PATH,
+                fps=12,
+                size=(280, 362),
+                work_dir=stick_frames_dir,
+            )
+            clip_with_stick = work_dir / f"vclip_{i+1:02d}.mp4"
+            _overlay_stickman_on_clip(
+                scene_clip=raw_clip_out,
+                stickman_mov=stick_mov,
+                output_clip=clip_with_stick,
+                x_pos=24,
+                y_from_bottom=255,
+            )
+            video_clips.append(clip_with_stick)
+        else:
+            video_clips.append(raw_clip_out)
 
     # 2. Build xfade video graph + clean audio concat graph
     merged_path = work_dir / "merged_cinematic.mp4"
