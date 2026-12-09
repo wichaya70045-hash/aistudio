@@ -116,13 +116,15 @@ def assemble_scene_clip(
     return output_clip_path
 
 
-def _wrap_thai_subtitle(text: str, max_chars: int = 34) -> str:
-    """ตัดบรรทัดซับไตเติลภาษาไทยให้สมดุล ไม่เกิน 2-3 บรรทัด อ่านง่ายบนจอแนวตั้ง"""
-    text = text.strip()
-    if len(text) <= max_chars:
-        return text
-    words = text.split(" ")
-    lines = []
+def _split_caption_chunks(text: str, max_chars: int = 26) -> List[str]:
+    """
+    แบ่งคำบรรยายยาวๆ ออกเป็นซับไตเติลช่วงสั้นๆ สไตล์ TikTok / Reels
+    (แสดงทีละ 1-2 บรรทัดสั้นๆ ไม่บังภาพและไม่ล้นขอบจอ)
+    """
+    words = [w for w in text.strip().split(" ") if w]
+    if not words:
+        return []
+    chunks = []
     cur = ""
     for w in words:
         if not cur:
@@ -130,11 +132,11 @@ def _wrap_thai_subtitle(text: str, max_chars: int = 34) -> str:
         elif len(cur) + 1 + len(w) <= max_chars:
             cur = f"{cur} {w}"
         else:
-            lines.append(cur)
+            chunks.append(cur)
             cur = w
     if cur:
-        lines.append(cur)
-    return "\n".join(lines)
+        chunks.append(cur)
+    return chunks
 
 
 def write_wrapped_srt(
@@ -143,7 +145,7 @@ def write_wrapped_srt(
     srt_path: Path,
     pause_between: float = 0.45
 ) -> Path:
-    """เขียนไฟล์ .srt ที่จัดบรรทัดสวยงามและเวลาตรงกับเสียงพากย์ + ช่วงพักหายใจ"""
+    """เขียนไฟล์ .srt แบบซับไตเติลช่วงสั้นทีละประโยค สไตล์ Reels อ่านง่ายไม่บังภาพ"""
     def fmt(sec: float) -> str:
         hrs = int(sec // 3600)
         mins = int((sec % 3600) // 60)
@@ -155,12 +157,19 @@ def write_wrapped_srt(
         return f"{hrs:02d}:{mins:02d}:{secs:02d},{ms:03d}"
 
     lines = []
+    sub_idx = 1
     cur_t = 0.0
-    for idx, (scene, dur) in enumerate(zip(scenes, audio_durations), start=1):
-        narration = _wrap_thai_subtitle(scene.get("narration", ""), max_chars=34)
-        lines.append(str(idx))
-        lines.append(f"{fmt(cur_t)} --> {fmt(cur_t + dur)}")
-        lines.append(narration + "\n")
+    for scene, dur in zip(scenes, audio_durations):
+        chunks = _split_caption_chunks(scene.get("narration", ""), max_chars=26)
+        total_chars = max(1, sum(len(c) for c in chunks))
+        chunk_t = cur_t
+        for c in chunks:
+            c_dur = dur * (len(c) / total_chars)
+            lines.append(str(sub_idx))
+            lines.append(f"{fmt(chunk_t)} --> {fmt(chunk_t + c_dur)}")
+            lines.append(c + "\n")
+            sub_idx += 1
+            chunk_t += c_dur
         cur_t += dur + pause_between
 
     srt_path.parent.mkdir(parents=True, exist_ok=True)
@@ -174,23 +183,23 @@ def burn_subtitles(
     output_video: Path
 ) -> Path:
     """
-    ใส่ซับไตเติลภาษาไทยลงบนวิดีโอ (วางตำแหน่งล่างพอดี ไม่บังจุดเด่นของภาพ ขอบดำคมชัด)
+    ใส่ซับไตเติลภาษาไทยลงบนวิดีโอ (ขนาดพอดีขอบจอ คมชัด ไม่บังแลนด์มาร์ก)
     """
     srt_escaped = str(srt_path.resolve()).replace("\\", "/").replace(":", "\\:")
     subtitle_style = (
         "FontName=Leelawadee UI,"
-        "FontSize=14,"
+        "FontSize=10,"
         "Bold=1,"
         "PrimaryColour=&H00FFFFFF,"
         "OutlineColour=&H00000000,"
-        "BackColour=&H96000000,"
+        "BackColour=&H80000000,"
         "BorderStyle=1,"
-        "Outline=2.2,"
-        "Shadow=1.2,"
+        "Outline=1.8,"
+        "Shadow=1.0,"
         "Alignment=2,"
-        "MarginL=24,"
-        "MarginR=24,"
-        "MarginV=48"
+        "MarginL=28,"
+        "MarginR=28,"
+        "MarginV=40"
     )
 
     cmd = [
