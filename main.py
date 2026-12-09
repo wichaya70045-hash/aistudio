@@ -25,7 +25,7 @@ from config import (
 from pipeline.script_gen import generate_reel_script
 from pipeline.voice_gen import generate_scene_voices
 from pipeline.image_gen import generate_scene_images
-from pipeline.assembler import assemble_scene_clip, assemble_final_reel
+from pipeline.assembler import assemble_cinematic_reel, write_wrapped_srt
 from web_studio import StudioRequestHandler
 
 # Export handler and app for Vercel Serverless Function entrypoint
@@ -112,19 +112,23 @@ def run_pipeline(
         print(f"📂 ไฟล์ทั้งหมดอยู่ในโฟลเดอร์: {OUTPUT_DIR.resolve()}")
         return
 
-    # 5. ตัดต่อวิดีโอและฝังซับไตเติล
-    print("🎞️ [Step 4/4] กำลังตัดต่อและเรนเดอร์วิดีโอ Reels 9:16 ด้วย FFmpeg...")
-    scene_clips = []
-    for idx, (img, aud, dur) in enumerate(zip(image_paths, audio_paths, durations), start=1):
-        clip_path = VIDEOS_DIR / f"clip_{idx:02d}.mp4"
-        print(f"   - กำลังประมวลผลฉากที่ {idx}/{len(scenes)} (ความยาว {dur:.1f}s)...")
-        assemble_scene_clip(img, aud, dur, clip_path)
-        scene_clips.append(clip_path)
+    # 5. ตัดต่อวิดีโอแบบ Smooth Motion + Crossfade และฝังซับไตเติล
+    print("🎞️ [Step 4/4] กำลังตัดต่อและเรนเดอร์วิดีโอ Reels 9:16 แบบ Smooth Motion + Crossfade...")
+    wrapped_srt = write_wrapped_srt(scenes, durations, AUDIO_DIR / "subtitles_wrapped.srt")
+    motions = [s.get("camera_motion", "") for s in scenes]
 
     timestamp_str = time.strftime("%Y%m%d_%H%M%S")
     final_output_file = OUTPUT_DIR / f"reel_{timestamp_str}.mp4"
 
-    final_video = assemble_final_reel(scene_clips, srt_path, final_output_file)
+    final_video = assemble_cinematic_reel(
+        image_paths=image_paths,
+        audio_paths=audio_paths,
+        audio_durations=durations,
+        srt_path=wrapped_srt,
+        final_output_path=final_output_file,
+        motions=motions if all(motions) else None,
+        work_dir=VIDEOS_DIR
+    )
 
     elapsed = time.time() - start_time
     print("\n" + "=" * 60)

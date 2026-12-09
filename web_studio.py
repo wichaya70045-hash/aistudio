@@ -26,7 +26,7 @@ from config import (
 from pipeline.script_gen import generate_reel_script
 from pipeline.voice_gen import generate_scene_voices
 from pipeline.image_gen import generate_scene_images
-from pipeline.assembler import assemble_scene_clip, assemble_final_reel
+from pipeline.assembler import assemble_cinematic_reel, write_wrapped_srt
 
 HOST = "0.0.0.0"
 PORT = int(os.getenv("PORT", 8080))
@@ -89,18 +89,23 @@ def run_background_generation(topic, style, voice, num_scenes, user_api_key="", 
 
         # Step 4
         CURRENT_STATUS["step"] = 4
-        CURRENT_STATUS["message"] = "กำลังตัดต่อและเรนเดอร์วิดีโอ 9:16 ด้วย FFmpeg..."
-        scene_clips = []
-        for idx, (img, aud, dur) in enumerate(zip(image_paths, audio_paths, durations), start=1):
-            clip_path = VIDEOS_DIR / f"clip_{idx:02d}.mp4"
-            assemble_scene_clip(img, aud, dur, clip_path)
-            scene_clips.append(clip_path)
+        CURRENT_STATUS["message"] = "กำลังตัดต่อ Smooth Motion + Crossfade และฝังซับไตเติลด้วย FFmpeg..."
+        wrapped_srt = write_wrapped_srt(scenes, durations, AUDIO_DIR / "subtitles_wrapped.srt")
+        motions = [s.get("camera_motion", "") for s in scenes]
 
         timestamp_str = time.strftime("%Y%m%d_%H%M%S")
         final_video_name = f"reel_{timestamp_str}.mp4"
         final_output_file = OUTPUT_DIR / final_video_name
 
-        assemble_final_reel(scene_clips, srt_path, final_output_file)
+        assemble_cinematic_reel(
+            image_paths=image_paths,
+            audio_paths=audio_paths,
+            audio_durations=durations,
+            srt_path=wrapped_srt,
+            final_output_path=final_output_file,
+            motions=motions if all(motions) else None,
+            work_dir=VIDEOS_DIR
+        )
 
         CURRENT_STATUS["status"] = "completed"
         CURRENT_STATUS["message"] = "สร้างวิดีโอสำเร็จเรียบร้อยแล้ว!"

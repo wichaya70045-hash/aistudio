@@ -1,67 +1,172 @@
 import os
+import re
 import subprocess
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 from config import FFMPEG_PATH, VIDEO_WIDTH, VIDEO_HEIGHT, VIDEO_FPS
+
+MOTION_PRESETS = [
+    "tilt_up_zoom",
+    "slow_zoom_out",
+    "pan_left_to_right",
+    "slow_zoom_in",
+    "pan_right_to_left",
+]
+
+
+def _build_smooth_motion_filter(
+    duration: float,
+    motion: str = "slow_zoom_in",
+    upscale_factor: int = 3
+) -> str:
+    """
+    สร้าง FFmpeg filter ที่ลื่นไหลระดับ Cinematic:
+    - Upscale ภาพก่อนเข้า zoompan (3x) เพื่อลดอาการสั่น/กระตุกจากการปัดเศษพิกเซล
+    - ใช้ Cosine Easing (เริ่มนุ่ม-หยุดนุ่ม) และรองรับมุมกล้องหลากหลายแบบ
+    """
+    up_w = VIDEO_WIDTH * upscale_factor
+    up_h = VIDEO_HEIGHT * upscale_factor
+    total_frames = max(1, int(round(duration * VIDEO_FPS)))
+    denom = max(1, total_frames - 1)
+
+    # Smooth cosine-eased progress p in [0, 1]
+    p = f"(0.5*(1-cos(PI*min(on/{denom},1))))"
+
+    if motion == "slow_zoom_out":
+        z_expr = f"1.18-0.14*{p}"
+        x_expr = "iw/2-(iw/zoom/2)"
+        y_expr = "ih/2-(ih/zoom/2)"
+    elif motion == "pan_left_to_right":
+        z_expr = f"1.14+0.03*{p}"
+        x_expr = f"(iw-iw/zoom)*(0.10+0.80*{p})"
+        y_expr = "ih/2-(ih/zoom/2)"
+    elif motion == "pan_right_to_left":
+        z_expr = f"1.14+0.03*{p}"
+        x_expr = f"(iw-iw/zoom)*(0.90-0.80*{p})"
+        y_expr = "ih/2-(ih/zoom/2)"
+    elif motion == "tilt_up_zoom":
+        z_expr = f"1.10+0.08*{p}"
+        x_expr = "iw/2-(iw/zoom/2)"
+        y_expr = f"(ih-ih/zoom)*(0.78-0.56*{p})"
+    else:  # slow_zoom_in
+        z_expr = f"1.03+0.14*{p}"
+        x_expr = "iw/2-(iw/zoom/2)"
+        y_expr = "ih/2-(ih/zoom/2)"
+
+    return (
+        f"scale={up_w}:{up_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+        f"crop={up_w}:{up_h},"
+        f"zoompan=z='{z_expr}':d={total_frames}:x='{x_expr}':y='{y_expr}':s={VIDEO_WIDTH}x{VIDEO_HEIGHT}:fps={VIDEO_FPS},"
+        f"format=yuv420p"
+    )
+
 
 def assemble_scene_clip(
     image_path: Path,
-    audio_path: Path,
+    audio_path: Optional[Path],
     duration: float,
-    output_clip_path: Path
+    output_clip_path: Path,
+    motion: str = "slow_zoom_in"
 ) -> Path:
     """
-    สร้างคลิปวิดีโอ 1 ฉากแนวตั้ง 9:16 (1080x1920) พร้อม Effect Ken Burns (Zoom ช้าๆ)
+    สร้างคลิปวิดีโอ 1 ฉากแนวตั้ง 9:16 (1080x1920) พร้อม Smooth Cinematic Motion
     """
     output_clip_path.parent.mkdir(parents=True, exist_ok=True)
-    frames = int((duration + 0.3) * VIDEO_FPS)
+    vf = _build_smooth_motion_filter(duration=duration, motion=motion, upscale_factor=3)
 
-    # FFmpeg Filter: ยืดภาพให้พอดี 1080x1920 พร้อม Slow Zoom-in ให้ดูมีชีวิตชีวา
-    filter_complex = (
-        f"[0:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
-        f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},"
-        f"zoompan=z='min(zoom+0.0008,1.15)':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={VIDEO_WIDTH}x{VIDEO_HEIGHT}:fps={VIDEO_FPS}[v]"
-    )
-
-    cmd = [
-        FFMPEG_PATH, "-y",
-        "-loop", "1",
-        "-i", str(image_path),
-        "-i", str(audio_path),
-        "-filter_complex", filter_complex,
-        "-map", "[v]",
-        "-map", "1:a",
-        "-c:v", "libx264",
-        "-tune", "stillimage",
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac",
-        "-b:a", "192k",
-        "-shortest",
-        str(output_clip_path)
-    ]
+    if audio_path is not None:
+        cmd = [
+            FFMPEG_PATH, "-y",
+            "-i", str(image_path),
+            "-i", str(audio_path),
+            "-filter_complex", f"[0:v]{vf}[v]",
+            "-map", "[v]",
+            "-map", "1:a",
+            "-c:v", "libx264",
+            "-preset", "medium",
+            "-crf", "18",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-b:a", "192k",
+            "-t", f"{duration:.3f}",
+            str(output_clip_path)
+        ]
+    else:
+        cmd = [
+            FFMPEG_PATH, "-y",
+            "-i", str(image_path),
+            "-vf", vf,
+            "-c:v", "libx264",
+            "-preset", "medium",
+            "-crf", "18",
+            "-pix_fmt", "yuv420p",
+            "-t", f"{duration:.3f}",
+            str(output_clip_path)
+        ]
 
     res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="ignore")
     if res.returncode != 0:
-        # Fallback to simple scaling without zoompan if complex filter fails
-        fallback_filter = (
-            f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
-            f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT}"
-        )
-        fallback_cmd = [
-            FFMPEG_PATH, "-y",
-            "-loop", "1",
-            "-i", str(image_path),
-            "-i", str(audio_path),
-            "-vf", fallback_filter,
-            "-c:v", "libx264",
-            "-pix_fmt", "yuv420p",
-            "-c:a", "aac",
-            "-shortest",
-            str(output_clip_path)
-        ]
-        subprocess.run(fallback_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True)
+        # Fallback with 2x upscale if memory constrained
+        vf_2x = _build_smooth_motion_filter(duration=duration, motion=motion, upscale_factor=2)
+        cmd_2x = [c if c != f"[0:v]{vf}[v]" and c != vf else (f"[0:v]{vf_2x}[v]" if audio_path else vf_2x) for c in cmd]
+        res2 = subprocess.run(cmd_2x, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="ignore")
+        if res2.returncode != 0:
+            raise RuntimeError(f"FFmpeg scene render error: {res2.stderr[-400:]}")
 
     return output_clip_path
+
+
+def _wrap_thai_subtitle(text: str, max_chars: int = 34) -> str:
+    """ตัดบรรทัดซับไตเติลภาษาไทยให้สมดุล ไม่เกิน 2-3 บรรทัด อ่านง่ายบนจอแนวตั้ง"""
+    text = text.strip()
+    if len(text) <= max_chars:
+        return text
+    words = text.split(" ")
+    lines = []
+    cur = ""
+    for w in words:
+        if not cur:
+            cur = w
+        elif len(cur) + 1 + len(w) <= max_chars:
+            cur = f"{cur} {w}"
+        else:
+            lines.append(cur)
+            cur = w
+    if cur:
+        lines.append(cur)
+    return "\n".join(lines)
+
+
+def write_wrapped_srt(
+    scenes: List[dict],
+    audio_durations: List[float],
+    srt_path: Path,
+    pause_between: float = 0.45
+) -> Path:
+    """เขียนไฟล์ .srt ที่จัดบรรทัดสวยงามและเวลาตรงกับเสียงพากย์ + ช่วงพักหายใจ"""
+    def fmt(sec: float) -> str:
+        hrs = int(sec // 3600)
+        mins = int((sec % 3600) // 60)
+        secs = int(sec % 60)
+        ms = int(round((sec - int(sec)) * 1000))
+        if ms >= 1000:
+            secs += 1
+            ms -= 1000
+        return f"{hrs:02d}:{mins:02d}:{secs:02d},{ms:03d}"
+
+    lines = []
+    cur_t = 0.0
+    for idx, (scene, dur) in enumerate(zip(scenes, audio_durations), start=1):
+        narration = _wrap_thai_subtitle(scene.get("narration", ""), max_chars=34)
+        lines.append(str(idx))
+        lines.append(f"{fmt(cur_t)} --> {fmt(cur_t + dur)}")
+        lines.append(narration + "\n")
+        cur_t += dur + pause_between
+
+    srt_path.parent.mkdir(parents=True, exist_ok=True)
+    srt_path.write_text("\n".join(lines), encoding="utf-8")
+    return srt_path
+
 
 def burn_subtitles(
     input_video: Path,
@@ -69,20 +174,23 @@ def burn_subtitles(
     output_video: Path
 ) -> Path:
     """
-    ใส่ซับไตเติลภาษาไทยลงบนวิดีโอ (สไตล์ Reels: ตัวหนังสือขาว ขอบดำ หนา ชัดเจน)
+    ใส่ซับไตเติลภาษาไทยลงบนวิดีโอ (วางตำแหน่งล่างพอดี ไม่บังจุดเด่นของภาพ ขอบดำคมชัด)
     """
-    # Format Windows path for FFmpeg subtitles filter
-    srt_escaped = str(srt_path).replace("\\", "/").replace(":", "\\:")
+    srt_escaped = str(srt_path.resolve()).replace("\\", "/").replace(":", "\\:")
     subtitle_style = (
-        "FontName=Tahoma,"
-        "FontSize=16,"
+        "FontName=Leelawadee UI,"
+        "FontSize=14,"
+        "Bold=1,"
         "PrimaryColour=&H00FFFFFF,"
         "OutlineColour=&H00000000,"
-        "BorderStyle=3,"
-        "Outline=2.5,"
-        "Shadow=1,"
+        "BackColour=&H96000000,"
+        "BorderStyle=1,"
+        "Outline=2.2,"
+        "Shadow=1.2,"
         "Alignment=2,"
-        "MarginV=180"
+        "MarginL=24,"
+        "MarginR=24,"
+        "MarginV=48"
     )
 
     cmd = [
@@ -90,16 +198,165 @@ def burn_subtitles(
         "-i", str(input_video),
         "-vf", f"subtitles='{srt_escaped}':force_style='{subtitle_style}'",
         "-c:v", "libx264",
+        "-preset", "medium",
+        "-crf", "18",
+        "-pix_fmt", "yuv420p",
         "-c:a", "copy",
         str(output_video)
     ]
 
     res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="ignore")
     if res.returncode != 0:
-        print("[Notice] ไม่สามารถ Render ซับไตเติลฝังในวิดีโอได้ ส่งออกเป็นวิดีโอพร้อมไฟล์ .srt แทน")
+        print(f"[Notice] ไม่สามารถ Render ซับไตเติลฝังในวิดีโอได้ ({res.stderr[-200:]})")
         return input_video
 
     return output_video
+
+
+def assemble_cinematic_reel(
+    image_paths: List[Path],
+    audio_paths: List[Path],
+    audio_durations: List[float],
+    srt_path: Path,
+    final_output_path: Path,
+    motions: Optional[List[str]] = None,
+    crossfade: float = 0.65,
+    pause_between: float = 0.45,
+    outro_hold: float = 0.85,
+    work_dir: Optional[Path] = None
+) -> Path:
+    """
+    ตัดต่อวิดีโอระดับ Cinematic:
+    - Smooth 3x-upscaled cosine-eased motion แตกต่างกันทุกฉาก
+    - Crossfade (xfade) นุ่มนวลระหว่างฉากในช่วงพักหายใจ
+    - Fade-in ตอนเปิดคลิป และ Fade-out ตอนจบคลิป
+    - เสียงพากย์ต่อกันเป็นธรรมชาติพร้อมช่องไฟพักหายใจ
+    """
+    n = len(image_paths)
+    if n == 0:
+        raise ValueError("ไม่พบภาพสำหรับสร้างวิดีโอ")
+
+    final_output_path.parent.mkdir(parents=True, exist_ok=True)
+    if work_dir is None:
+        work_dir = final_output_path.parent / "_work_clips"
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    if not motions or len(motions) < n:
+        motions = [MOTION_PRESETS[i % len(MOTION_PRESETS)] for i in range(n)]
+
+    # Segment durations (audio + natural breath pause)
+    seg_durs = [
+        audio_durations[i] + (outro_hold if i == n - 1 else pause_between)
+        for i in range(n)
+    ]
+
+    # Video clip durations engineered so xfade overlaps land centered on the pause!
+    if n == 1:
+        vid_durs = [seg_durs[0]]
+    else:
+        vid_durs = []
+        for i in range(n):
+            if i == 0 or i == n - 1:
+                vid_durs.append(seg_durs[i] + crossfade / 2.0)
+            else:
+                vid_durs.append(seg_durs[i] + crossfade)
+
+    # 1. Render smooth video-only clip for each scene
+    video_clips = []
+    for i in range(n):
+        clip_out = work_dir / f"vclip_{i+1:02d}.mp4"
+        print(f"   🎬 ฉากที่ {i+1}/{n} [{motions[i]}] ({vid_durs[i]:.2f}s)...", flush=True)
+        assemble_scene_clip(
+            image_path=image_paths[i],
+            audio_path=None,
+            duration=vid_durs[i],
+            output_clip_path=clip_out,
+            motion=motions[i]
+        )
+        video_clips.append(clip_out)
+
+    # 2. Build xfade video graph + clean audio concat graph
+    merged_path = work_dir / "merged_cinematic.mp4"
+    cmd = [FFMPEG_PATH, "-y"]
+    for vc in video_clips:
+        cmd.extend(["-i", str(vc)])
+    for ap in audio_paths:
+        cmd.extend(["-i", str(ap)])
+
+    filter_parts = []
+
+    # Video xfade chain
+    if n == 1:
+        total_dur = seg_durs[0]
+        filter_parts.append(
+            f"[0:v]fade=t=in:st=0:d=0.45,fade=t=out:st={max(0, total_dur-0.7):.3f}:d=0.7[vout]"
+        )
+    else:
+        prev_label = "[0:v]"
+        acc_seg = 0.0
+        for i in range(1, n):
+            acc_seg += seg_durs[i - 1]
+            offset = max(0.0, acc_seg - crossfade / 2.0)
+            out_label = f"[vx{i}]"
+            filter_parts.append(
+                f"{prev_label}[{i}:v]xfade=transition=fade:duration={crossfade:.3f}:offset={offset:.3f}{out_label}"
+            )
+            prev_label = out_label
+        total_dur = sum(seg_durs)
+        filter_parts.append(
+            f"{prev_label}fade=t=in:st=0:d=0.45,fade=t=out:st={max(0, total_dur-0.75):.3f}:d=0.75,format=yuv420p[vout]"
+        )
+
+    # Audio chain: pad each voice clip with exact breath pause then concat
+    aud_labels = []
+    for i in range(n):
+        in_idx = n + i
+        pad_dur = outro_hold if i == n - 1 else pause_between
+        alabel = f"[a{i}]"
+        filter_parts.append(
+            f"[{in_idx}:a]aresample=44100,aformat=channel_layouts=stereo,apad=pad_dur={pad_dur:.3f},atrim=0:{seg_durs[i]:.3f}{alabel}"
+        )
+        aud_labels.append(alabel)
+
+    filter_parts.append(
+        f"{''.join(aud_labels)}concat=n={n}:v=0:a=1[aout]"
+    )
+
+    cmd.extend([
+        "-filter_complex", ";".join(filter_parts),
+        "-map", "[vout]",
+        "-map", "[aout]",
+        "-c:v", "libx264",
+        "-preset", "medium",
+        "-crf", "18",
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac",
+        "-b:a", "192k",
+        str(merged_path)
+    ])
+
+    print("🎞️ [Video Engine] กำลังเชื่อมฉากด้วย Smooth Crossfade และซิงก์เสียง...", flush=True)
+    res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="ignore")
+    if res.returncode != 0:
+        raise RuntimeError(f"FFmpeg xfade merge failed: {res.stderr[-500:]}")
+
+    # 3. Burn Thai subtitles
+    print("📝 [Subtitle Engine] กำลังฝังซับไตเติลภาษาไทยลงบนวิดีโอ...", flush=True)
+    final_path = burn_subtitles(merged_path, srt_path, final_output_path)
+    return final_path
+
+
+def _get_media_duration(media_path: Path) -> float:
+    res = subprocess.run(
+        [FFMPEG_PATH, "-i", str(media_path)],
+        stderr=subprocess.PIPE, stdout=subprocess.DEVNULL,
+        text=True, encoding="utf-8", errors="ignore"
+    )
+    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+\.\d+)", res.stderr)
+    if m:
+        return float(m.group(1)) * 3600 + float(m.group(2)) * 60 + float(m.group(3))
+    return 5.0
+
 
 def assemble_final_reel(
     scene_clips: List[Path],
@@ -107,16 +364,15 @@ def assemble_final_reel(
     final_output_path: Path
 ) -> Path:
     """
-    รวมทุกคลิปเข้าด้วยกันเป็นไฟล์ Reels .mp4 ฉบับสมบูรณ์
+    รวมคลิปแต่ละฉากเข้าด้วยกันพร้อม Smooth Fade-in/Fade-out และฝังซับไตเติล
+    (คงความเข้ากันได้กับ main.py และ web_studio.py)
     """
     final_output_path.parent.mkdir(parents=True, exist_ok=True)
     temp_concat_file = final_output_path.parent / "concat_list.txt"
     merged_raw_path = final_output_path.parent / "merged_raw.mp4"
 
-    # เขียนไฟล์รายการคลิปสำหรับ FFmpeg concat
     with open(temp_concat_file, "w", encoding="utf-8") as f:
         for clip in scene_clips:
-            # ใช้ absolute path พร้อม escape single quotes
             clean_path = str(clip.resolve()).replace("\\", "/")
             f.write(f"file '{clean_path}'\n")
 
@@ -131,11 +387,9 @@ def assemble_final_reel(
     ]
     subprocess.run(concat_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True)
 
-    # ใส่ Subtitle ลงในวิดีโอ
     print("📝 [Subtitle Engine] กำลังฝังซับไตเติลภาษาไทยลงบนวิดีโอ...")
     final_path = burn_subtitles(merged_raw_path, srt_path, final_output_path)
 
-    # ล้างไฟล์ชั่วคราว
     try:
         if temp_concat_file.exists():
             temp_concat_file.unlink()
